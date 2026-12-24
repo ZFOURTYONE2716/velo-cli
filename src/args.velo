@@ -1,0 +1,92 @@
+// args.velo - low-level argv helpers for the cli package.
+// Import with: import "pkg:cli/args" as args
+//
+// argv() returns the process arguments WITHOUT the program name,
+// the same shape as the built-in args().
+
+dfn argv() -> [Str]:
+    return args()
+
+dfn count(av: [Str]) -> Int:
+    return len(av)
+
+dfn is_empty(av: [Str]) -> Bool:
+    return len(av) == 0
+
+dfn first(av: [Str]) -> Str:
+    if len(av) == 0:
+        return ""
+    return av[0]
+
+dfn last(av: [Str]) -> Str:
+    if len(av) == 0:
+        return ""
+    return av[len(av) - 1]
+
+dfn drop(av: [Str], n: Int) -> [Str]:
+    var out = make_array(0, "")
+    var i = n
+    if i < 0:
+        i = 0
+    while i < len(av):
+        push(out, av[i])
+        i = i + 1
+    return out
+
+dfn take(av: [Str], n: Int) -> [Str]:
+    var out = make_array(0, "")
+    var i = 0
+    while i < len(av) and i < n:
+        push(out, av[i])
+        i = i + 1
+    return out
+
+dfn tail(av: [Str]) -> [Str]:
+    return drop(av, 1)
+
+dfn rest(av: [Str], start: Int) -> [Str]:
+    return drop(av, start)
+
+dfn contains(av: [Str], value: Str) -> Bool:
+    var i = 0
+    while i < len(av):
+        if av[i] == value:
+            return true
+        i = i + 1
+    return false
+
+dfn index_of(av: [Str], value: Str) -> Int:
+    var i = 0
+    while i < len(av):
+        if av[i] == value:
+            return i
+        i = i + 1
+    return 0 - 1
+
+dfn has_flag(av: [Str], flag: Str) -> Bool:
+    return contains(av, flag)
+
+// value_after supports both `--name value` and `--name=value`.
+dfn value_after(av: [Str], flag: Str, fallback: Str) -> Str:
+    let prefix = flag + "="
+    var i = 0
+    while i < len(av):
+        let tok = av[i]
+        if tok == flag:
+            if i + 1 < len(av):
+                return av[i + 1]
+            return fallback
+        if len(tok) >= len(prefix) and slice(tok, 0, len(prefix)) == prefix:
+            return slice(tok, len(prefix), len(tok))
+        i = i + 1
+    return fallback
+
+dfn join_all(av: [Str], sep: Str) -> Str:
+    var out = ""
+    var i = 0
+    while i < len(av):
+        if i > 0:
+            out = out + sep
+        out = out + av[i]
+        i = i + 1
+    return out

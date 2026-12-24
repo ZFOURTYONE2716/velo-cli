@@ -1,0 +1,284 @@
+// test_cli.velo - unit tests for the `cli` package.
+// Run from the package root: velocodex run tests/test_cli.velo alpha beta
+import "std:test"
+import "std:str" as s
+import "pkg:cli" as cli
+import "pkg:cli/args" as av
+
+dfn ok(cond: Bool, msg: Str) -> Unit:
+    assert_true(cond, msg)
+    return
+
+dfn eq_i(got: Int, want: Int, msg: Str) -> Unit:
+    assert_eq_int(got, want, msg)
+    return
+
+dfn eq_s(got: Str, want: Str, msg: Str) -> Unit:
+    assert_true(got == want, msg + ": got [" + got + "] want [" + want + "]")
+    return
+
+dfn has_text(text: Str, needle: Str, msg: Str) -> Unit:
+    assert_true(s.find(text, needle) >= 0, msg + ": missing [" + needle + "] in [" + text + "]")
+    return
+
+let no_args = make_array(0, "")
+
+let sp = cli.spec("tool", "2.3.4", "Tool for testing cli package")
+cli.add(sp, cli.flag("verbose", "v", "Verbose output"))
+cli.add(sp, cli.opt_value("output", "o", "out.txt", "Output file"))
+cli.add(sp, cli.opt_int("count", "c", 3, "Item count"))
+cli.add(sp, cli.flag("all", "a", "Select all"))
+cli.add(sp, cli.opt_required_value("token", "t", "API token"))
+
+let sp_free = cli.spec("free", "0.1.0", "Free spec without required options")
+cli.add(sp_free, cli.opt_value("output", "o", "out.txt", "Output file"))
+cli.add(sp_free, cli.opt_int("count", "c", 3, "Item count"))
+
+let sp2 = cli.spec("req", "0.2.0", "Required int spec")
+cli.add(sp2, cli.opt_required_int("retries", "r", "Retry count"))
+
+// --- spec / option metadata -------------------------------------------------
+eq_i(cli.option_count(sp), 7, "spec starts with help + version and 5 added options")
+eq_i(cli.option_count(sp_free), 4, "sp_free option count")
+eq_s(cli.version_text(sp), "tool 2.3.4", "version_text")
+eq_s(cli.usage(sp), "Usage: tool [options] [args]", "usage")
+
+let help = cli.help_text(sp)
+has_text(help, "tool 2.3.4", "help header")
+has_text(help, "Tool for testing cli package", "help description")
+has_text(help, "Usage: tool [options] [args]", "help usage")
+has_text(help, "Options:", "help options heading")
+has_text(help, "-v, --verbose", "help flag verbose")
+has_text(help, "-o, --output <STR>", "help option output label")
+has_text(help, "(default: out.txt)", "help output default")
+has_text(help, "-c, --count <INT>", "help option count label")
+has_text(help, "(default: 3)", "help count default")
+has_text(help, "-t, --token <STR>", "help required token label")
+has_text(help, "(required)", "help required marker")
+has_text(help, "-h, --help", "help lists built-in help")
+has_text(help, "Show this help", "help lists help description")
+has_text(help, "--version", "help lists built-in version")
+has_text(help, "Show version", "help lists version description")
+
+// --- full parse -------------------------------------------------------------
+let r_full = cli.parse(sp, ["--verbose", "--output=result.txt", "-c", "7", "--token", "fulltok", "build", "target", "--", "--literal", "-x"])
+ok(cli.has_errors(r_full) == false, "full: no errors")
+eq_i(cli.error_count(r_full), 0, "full: error_count 0")
+eq_s(cli.errors_text(r_full), "", "full: errors_text empty")
+ok(cli.is_set(r_full, "verbose"), "full: verbose flag")
+ok(cli.has(r_full, "--verbose"), "full: has accepts --name")
+ok(cli.has(r_full, "all") == false, "full: all flag false")
+ok(cli.has(r_full, "output"), "full: output present")
+eq_s(cli.value(r_full, "output"), "result.txt", "full: output value")
+eq_s(cli.value(r_full, "--output"), "result.txt", "full: value accepts --name")
+eq_s(cli.value(r_full, "-o"), "result.txt", "full: value accepts -short")
+eq_i(cli.int_value(r_full, "count"), 7, "full: count int")
+eq_i(cli.int_value(r_full, "-c"), 7, "full: int_value accepts -short")
+eq_s(cli.value(r_full, "token"), "fulltok", "full: token value")
+eq_i(cli.positional_count(r_full), 4, "full: positional count")
+eq_s(cli.command(r_full), "build", "full: command is first positional")
+eq_s(cli.positional(r_full, 1), "target", "full: second positional")
+eq_s(cli.positional(r_full, 2), "--literal", "full: after -- is positional")
+eq_s(cli.positional(r_full, 3), "-x", "full: after -- short-looking token is positional")
+eq_s(cli.positional(r_full, -1), "", "full: negative index safe")
+eq_s(cli.positional(r_full, 99), "", "full: out of range safe")
+let r_full_args = cli.command_args(r_full)
+eq_i(av.count(r_full_args), 3, "full: command_args count")
+eq_s(av.first(r_full_args), "target", "full: command_args first")
+eq_s(av.last(r_full_args), "-x", "full: command_args last")
+
+// --- defaults ---------------------------------------------------------------
+let r_def = cli.parse(sp, ["run", "--token", "abc"])
+ok(cli.has_errors(r_def) == false, "defaults: no errors")
+ok(cli.is_set(r_def, "verbose") == false, "defaults: verbose false")
+ok(cli.has(r_def, "output") == false, "defaults: output not present")
+ok(cli.has(r_def, "count") == false, "defaults: count not present")
+ok(cli.has(r_def, "token"), "defaults: token present")
+eq_s(cli.value(r_def, "token"), "abc", "defaults: token value")
+eq_s(cli.value(r_def, "--token"), "abc", "defaults: token via --name")
+eq_s(cli.value(r_def, "output"), "out.txt", "defaults: output default")
+eq_i(cli.int_value(r_def, "count"), 3, "defaults: count default")
+eq_s(cli.command(r_def), "run", "defaults: command")
+eq_i(av.count(cli.command_args(r_def)), 0, "defaults: command_args empty")
+
+// --- short forms, clusters, = forms ----------------------------------------
+let r_short = cli.parse(sp, ["-v", "-a", "-o", "short.txt", "-c12", "-t", "tok", "go"])
+ok(cli.has_errors(r_short) == false, "short: no errors")
+ok(cli.is_set(r_short, "verbose"), "short: -v")
+ok(cli.is_set(r_short, "all"), "short: -a")
+eq_s(cli.value(r_short, "output"), "short.txt", "short: -o value")
+eq_i(cli.int_value(r_short, "count"), 12, "short: -c12 attached")
+eq_s(cli.value(r_short, "token"), "tok", "short: -t value")
+eq_s(cli.command(r_short), "go", "short: command")
+
+let r_cluster = cli.parse(sp, ["-vac2", "-tXYZ", "pos"])
+ok(cli.has_errors(r_cluster) == false, "cluster: no errors")
+ok(cli.is_set(r_cluster, "verbose"), "cluster: v")
+ok(cli.is_set(r_cluster, "all"), "cluster: a")
+eq_i(cli.int_value(r_cluster, "count"), 2, "cluster: c2")
+eq_s(cli.value(r_cluster, "token"), "XYZ", "cluster: -tXYZ")
+eq_s(cli.command(r_cluster), "pos", "cluster: positional")
+
+let r_eq = cli.parse(sp, ["-o=eq.txt", "-c=9", "--token=eqtok"])
+ok(cli.has_errors(r_eq) == false, "eq: no errors")
+eq_s(cli.value(r_eq, "output"), "eq.txt", "eq: -o=value")
+eq_i(cli.int_value(r_eq, "count"), 9, "eq: -c=value")
+eq_s(cli.value(r_eq, "token"), "eqtok", "eq: --token=value")
+
+let r_next = cli.parse(sp, ["--token", "tok2", "-o", "next.txt", "--count", "5"])
+ok(cli.has_errors(r_next) == false, "next: no errors")
+eq_s(cli.value(r_next, "output"), "next.txt", "next: -o next token")
+eq_i(cli.int_value(r_next, "count"), 5, "next: --count next token")
+eq_s(cli.value(r_next, "token"), "tok2", "next: --token next token")
+
+let r_dup = cli.parse(sp, ["--token", "a", "--token", "b", "-c", "1", "-c", "2", "--output", "x", "--output=y"])
+ok(cli.has_errors(r_dup) == false, "dup: no errors")
+eq_s(cli.value(r_dup, "token"), "b", "dup: last token wins")
+eq_i(cli.int_value(r_dup, "count"), 2, "dup: last count wins")
+eq_s(cli.value(r_dup, "output"), "y", "dup: last output wins")
+
+let r_neg = cli.parse(sp, ["--token", "t", "--count", "-4"])
+ok(cli.has_errors(r_neg) == false, "neg: no errors")
+eq_i(cli.int_value(r_neg, "count"), -4, "neg: negative int value")
+let r_neg2 = cli.parse(sp, ["--token", "t", "--count=-5"])
+ok(cli.has_errors(r_neg2) == false, "neg2: no errors")
+eq_i(cli.int_value(r_neg2, "count"), -5, "neg2: negative inline int")
+
+// --- errors -----------------------------------------------------------------
+let r_badint = cli.parse(sp, ["--token", "t", "--count=abc"])
+ok(cli.has_errors(r_badint), "badint: has errors")
+eq_i(cli.error_count(r_badint), 1, "badint: one error")
+has_text(cli.error(r_badint, 0), "option --count expects an integer, got: abc", "badint: message")
+ok(cli.has(r_badint, "count"), "badint: present stays true")
+eq_i(cli.int_value(r_badint, "count"), 0, "badint: int_value fallback 0")
+eq_s(cli.error(r_badint, 9), "", "badint: error out of range safe")
+
+let r_badint2 = cli.parse(sp, ["--token", "t", "-c", "xyz"])
+eq_i(cli.error_count(r_badint2), 1, "badint2: one error")
+has_text(cli.error(r_badint2, 0), "option -c expects an integer, got: xyz", "badint2: message")
+
+let r_flagval = cli.parse(sp, ["--token", "t", "--verbose=1"])
+eq_i(cli.error_count(r_flagval), 1, "flagval: one error")
+has_text(cli.error(r_flagval, 0), "option --verbose does not take a value", "flagval: message")
+ok(cli.is_set(r_flagval, "verbose"), "flagval: flag still true")
+
+let r_miss_long = cli.parse(sp_free, ["--output"])
+eq_i(cli.error_count(r_miss_long), 1, "miss_long: one error")
+has_text(cli.error(r_miss_long, 0), "option --output needs a value", "miss_long: message")
+ok(cli.has(r_miss_long, "output") == false, "miss_long: present false")
+eq_s(cli.value(r_miss_long, "output"), "out.txt", "miss_long: default preserved")
+
+let r_miss_short = cli.parse(sp_free, ["-c"])
+eq_i(cli.error_count(r_miss_short), 1, "miss_short: one error")
+has_text(cli.error(r_miss_short, 0), "option -c needs a value", "miss_short: message")
+ok(cli.has(r_miss_short, "count") == false, "miss_short: present false")
+eq_i(cli.int_value(r_miss_short, "count"), 3, "miss_short: default preserved")
+
+let r_unknown = cli.parse(sp_free, ["--nope", "-z", "pos"])
+eq_i(cli.error_count(r_unknown), 2, "unknown: two errors")
+has_text(cli.error(r_unknown, 0), "unknown option: --nope", "unknown: long message")
+has_text(cli.error(r_unknown, 1), "unknown option: -z", "unknown: short message")
+eq_s(cli.command(r_unknown), "pos", "unknown: positional kept")
+
+let r_unknown_cluster = cli.parse(sp_free, ["-vz"])
+eq_i(cli.error_count(r_unknown_cluster), 2, "unknown cluster: v and z both unknown in sp_free")
+has_text(cli.error(r_unknown_cluster, 0), "unknown option: -v", "unknown cluster: -v")
+has_text(cli.error(r_unknown_cluster, 1), "unknown option: -z", "unknown cluster: -z")
+
+let r_req = cli.parse(sp, no_args)
+eq_i(cli.error_count(r_req), 1, "required: one error")
+has_text(cli.error(r_req, 0), "missing required option: --token", "required: message")
+ok(cli.has(r_req, "token") == false, "required: token not present")
+eq_s(cli.value(r_req, "token"), "", "required: token empty")
+
+let r_req2 = cli.parse(sp2, no_args)
+eq_i(cli.error_count(r_req2), 1, "required int: one error")
+has_text(cli.error(r_req2, 0), "missing required option: --retries", "required int: message")
+
+let r_req3 = cli.parse(sp2, ["-r", "3"])
+ok(cli.has_errors(r_req3) == false, "required int: -r 3 ok")
+eq_i(cli.int_value(r_req3, "retries"), 3, "required int: value 3")
+let r_req4 = cli.parse(sp2, ["-r=4"])
+ok(cli.has_errors(r_req4) == false, "required int: -r=4 ok")
+eq_i(cli.int_value(r_req4, "retries"), 4, "required int: value 4")
+let r_req5 = cli.parse(sp2, ["--retries", "x"])
+eq_i(cli.error_count(r_req5), 1, "required int invalid: one error only")
+has_text(cli.error(r_req5, 0), "option --retries expects an integer, got: x", "required int invalid: message")
+
+// --- built-in help / version and required bypass ----------------------------
+let r_h = cli.parse(sp, ["-h"])
+ok(cli.has_errors(r_h) == false, "help: no errors (required bypassed)")
+ok(cli.help_requested(r_h), "help: requested")
+ok(cli.version_requested(r_h) == false, "help: version not requested")
+let r_h_long = cli.parse(sp, ["--help"])
+ok(cli.help_requested(r_h_long), "help long: requested")
+ok(cli.has_errors(r_h_long) == false, "help long: no errors")
+let r_v = cli.parse(sp, ["--version"])
+ok(cli.version_requested(r_v), "version: requested")
+ok(cli.has_errors(r_v) == false, "version: no errors")
+let r_vh = cli.parse(sp, ["-vh"])
+ok(cli.is_set(r_vh, "verbose"), "cluster vh: verbose true")
+ok(cli.help_requested(r_vh), "cluster vh: help requested")
+ok(cli.has_errors(r_vh) == false, "cluster vh: no errors")
+let r_errl = cli.errors_text(r_badint)
+has_text(r_errl, "option --count expects an integer", "errors_text content")
+
+// --- args submodule ---------------------------------------------------------
+let raw = make_array(0, "")
+push(raw, "serve")
+push(raw, "--port")
+push(raw, "8080")
+push(raw, "--verbose")
+push(raw, "--name=api")
+push(raw, "extra")
+let empty = make_array(0, "")
+
+eq_i(av.count(raw), 6, "args: count")
+eq_i(av.count(empty), 0, "args: count empty")
+ok(av.is_empty(empty), "args: is_empty true")
+ok(av.is_empty(raw) == false, "args: is_empty false")
+eq_s(av.first(raw), "serve", "args: first")
+eq_s(av.first(empty), "", "args: first empty")
+eq_s(av.last(raw), "extra", "args: last")
+eq_s(av.last(empty), "", "args: last empty")
+
+let tl = av.tail(raw)
+eq_i(av.count(tl), 5, "args: tail count")
+eq_s(av.first(tl), "--port", "args: tail first")
+let dr = av.drop(raw, 2)
+eq_i(av.count(dr), 4, "args: drop count")
+eq_s(av.first(dr), "8080", "args: drop first")
+eq_i(av.count(av.drop(raw, -3)), 6, "args: drop negative = all")
+eq_i(av.count(av.drop(raw, 99)), 0, "args: drop too many = empty")
+let tk = av.take(raw, 2)
+eq_i(av.count(tk), 2, "args: take count")
+eq_s(av.first(tk), "serve", "args: take first")
+eq_s(av.last(tk), "--port", "args: take last")
+eq_i(av.count(av.take(raw, 0)), 0, "args: take 0 = empty")
+eq_i(av.count(av.take(raw, 99)), 6, "args: take too many = all")
+let rs = av.rest(raw, 4)
+eq_i(av.count(rs), 2, "args: rest count")
+eq_s(av.first(rs), "--name=api", "args: rest first")
+
+ok(av.contains(raw, "--verbose"), "args: contains true")
+ok(av.contains(raw, "-v") == false, "args: contains false")
+ok(av.has_flag(raw, "--verbose"), "args: has_flag true")
+ok(av.has_flag(raw, "--missing") == false, "args: has_flag false")
+eq_i(av.index_of(raw, "--port"), 1, "args: index_of found")
+eq_i(av.index_of(raw, "zzz"), -1, "args: index_of missing")
+
+eq_s(av.value_after(raw, "--port", "0"), "8080", "args: value_after separate token")
+eq_s(av.value_after(raw, "--name", "none"), "api", "args: value_after equals form")
+eq_s(av.value_after(raw, "--missing", "def"), "def", "args: value_after fallback")
+let endflag = make_array(0, "")
+push(endflag, "--port")
+eq_s(av.value_after(endflag, "--port", "fallback"), "fallback", "args: value_after missing value fallback")
+eq_s(av.join_all(raw, " | "), "serve | --port | 8080 | --verbose | --name=api | extra", "args: join_all")
+eq_s(av.join_all(empty, ","), "", "args: join_all empty")
+
+let pargs = av.argv()
+eq_i(av.count(pargs), 2, "args: argv() count matches process args")
+eq_s(av.first(pargs), "alpha", "args: argv() first")
+eq_s(av.last(pargs), "beta", "args: argv() last")
+
+println("all cli unit tests passed")

@@ -1,0 +1,393 @@
+// cli.velo - spec-based command line option parser for Velocodex.
+// Import with: import "pkg:cli" as cli
+//
+// Quick start:
+//   let spec = cli.spec("mytool", "1.0.0", "My CLI tool")
+//   cli.add(spec, cli.flag("verbose", "v", "Enable verbose output"))
+//   cli.add(spec, cli.opt_value("output", "o", "out.txt", "Output file"))
+//   cli.add(spec, cli.opt_int("count", "c", 3, "Number of items"))
+//   let res = cli.parse_process(spec)
+//   if cli.is_set(res, "verbose") ... cli.value(res, "output") ... cli.int_value(res, "count")
+//
+// Supported argv forms:
+//   --name value   --name=value   -n value   -n=value   -nvalue
+//   --flag   -f   combined short flags (-vf)   -- (end of options)
+// Built-in flags on every spec: --help/-h and --version.
+import "std:str" as s
+
+const KIND_FLAG = 0
+const KIND_VALUE = 1
+const KIND_INT = 2
+const INVALID_INT = -999999999999
+
+struct Option:
+    name: Str
+    short: Str
+    kind: Int
+    default_value: Str
+    help: Str
+    required: Bool
+
+struct Spec:
+    name: Str
+    version: Str
+    description: Str
+    options: [Option]
+
+struct Result:
+    spec: Spec
+    values: [Str]
+    present: [Bool]
+    positionals: [Str]
+    errors: [Str]
+
+// ---------------------------------------------------------------------------
+// Spec and option builders
+// ---------------------------------------------------------------------------
+dfn spec(name: Str, version: Str, description: Str) -> Spec:
+    var options = make_array(0, Option("", "", KIND_FLAG, "", "", false))
+    push(options, Option("help", "h", KIND_FLAG, "", "Show this help", false))
+    push(options, Option("version", "", KIND_FLAG, "", "Show version", false))
+    return Spec(name, version, description, options)
+
+dfn add(sp: Spec, o: Option) -> Unit:
+    push(sp.options, o)
+    return
+
+dfn flag(name: Str, short: Str, help: Str) -> Option:
+    return Option(name, short, KIND_FLAG, "", help, false)
+
+dfn opt_value(name: Str, short: Str, def: Str, help: Str) -> Option:
+    return Option(name, short, KIND_VALUE, def, help, false)
+
+dfn opt_int(name: Str, short: Str, def: Int, help: Str) -> Option:
+    return Option(name, short, KIND_INT, str(def), help, false)
+
+dfn opt_required_value(name: Str, short: Str, help: Str) -> Option:
+    return Option(name, short, KIND_VALUE, "", help, true)
+
+dfn opt_required_int(name: Str, short: Str, help: Str) -> Option:
+    return Option(name, short, KIND_INT, "", help, true)
+
+dfn option_count(sp: Spec) -> Int:
+    return len(sp.options)
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+dfn _strict_int(text: Str) -> Int:
+    var i = 0
+    var neg = false
+    if len(text) == 0:
+        return INVALID_INT
+    if text[0] == 45:
+        neg = true
+        i = 1
+    if i >= len(text):
+        return INVALID_INT
+    var v = 0
+    while i < len(text):
+        let c = text[i]
+        if c < 48 or c > 57:
+            return INVALID_INT
+        v = v * 10 + (c - 48)
+        i = i + 1
+    if neg:
+        return 0 - v
+    return v
+
+dfn _find_long(sp: Spec, name: Str) -> Int:
+    var i = 0
+    while i < len(sp.options):
+        if sp.options[i].name == name:
+            return i
+        i = i + 1
+    return 0 - 1
+
+dfn _find_short(sp: Spec, ch: Str) -> Int:
+    var i = 0
+    while i < len(sp.options):
+        if len(sp.options[i].short) > 0 and sp.options[i].short == ch:
+            return i
+        i = i + 1
+    return 0 - 1
+
+// Accepts long names ("output", "--output") and short names ("o", "-o").
+dfn _lookup(sp: Spec, name: Str) -> Int:
+    var key = name
+    if len(key) > 2 and slice(key, 0, 2) == "--":
+        key = slice(key, 2, len(key))
+    elif len(key) > 1 and key[0] == 45:
+        key = slice(key, 1, len(key))
+    let by_name = _find_long(sp, key)
+    if by_name >= 0:
+        return by_name
+    return _find_short(sp, key)
+
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
+dfn parse(sp: Spec, argv: [Str]) -> Result:
+    let opts = sp.options
+    var values = make_array(0, "")
+    var present = make_array(0, false)
+    var positionals = make_array(0, "")
+    var errors = make_array(0, "")
+    var k = 0
+    while k < len(opts):
+        push(values, opts[k].default_value)
+        push(present, false)
+        k = k + 1
+
+    var options_done = false
+    var i = 0
+    while i < len(argv):
+        let tok = argv[i]
+        if options_done:
+            push(positionals, tok)
+        elif tok == "--":
+            options_done = true
+        elif len(tok) > 2 and slice(tok, 0, 2) == "--":
+            // --long, --long=value
+            let body = slice(tok, 2, len(tok))
+            var name = body
+            var inline_val = ""
+            var has_inline = false
+            let eq = s.find(body, "=")
+            if eq >= 0:
+                name = slice(body, 0, eq)
+                inline_val = slice(body, eq + 1, len(body))
+                has_inline = true
+            let idx = _find_long(sp, name)
+            if idx < 0:
+                push(errors, "unknown option: --" + name)
+            else:
+                let kind = opts[idx].kind
+                present[idx] = true
+                if kind == KIND_FLAG:
+                    values[idx] = "true"
+                    if has_inline:
+                        push(errors, "option --" + name + " does not take a value")
+                elif has_inline:
+                    values[idx] = inline_val
+                    if kind == KIND_INT and _strict_int(inline_val) == INVALID_INT:
+                        push(errors, "option --" + name + " expects an integer, got: " + inline_val)
+                elif i + 1 < len(argv):
+                    let next = argv[i + 1]
+                    values[idx] = next
+                    i = i + 1
+                    if kind == KIND_INT and _strict_int(next) == INVALID_INT:
+                        push(errors, "option --" + name + " expects an integer, got: " + next)
+                else:
+                    present[idx] = false
+                    push(errors, "option --" + name + " needs a value")
+        elif len(tok) > 1 and tok[0] == 45:
+            // -f, -abc (combined flags), -o value / -o=value / -ovalue
+            let body = slice(tok, 1, len(tok))
+            var j = 0
+            var stop_cluster = false
+            while j < len(body) and not stop_cluster:
+                let ch = slice(body, j, j + 1)
+                let idx = _find_short(sp, ch)
+                if idx < 0:
+                    push(errors, "unknown option: -" + ch)
+                    j = j + 1
+                else:
+                    let kind = opts[idx].kind
+                    if kind == KIND_FLAG:
+                        present[idx] = true
+                        values[idx] = "true"
+                        j = j + 1
+                    else:
+                        var remainder = slice(body, j + 1, len(body))
+                        var val = ""
+                        var got = false
+                        if len(remainder) > 0:
+                            if remainder[0] == 61:
+                                remainder = slice(remainder, 1, len(remainder))
+                            val = remainder
+                            got = true
+                        elif i + 1 < len(argv):
+                            val = argv[i + 1]
+                            i = i + 1
+                            got = true
+                        if not got:
+                            present[idx] = false
+                            push(errors, "option -" + ch + " needs a value")
+                        else:
+                            present[idx] = true
+                            values[idx] = val
+                            if kind == KIND_INT and _strict_int(val) == INVALID_INT:
+                                push(errors, "option -" + ch + " expects an integer, got: " + val)
+                        stop_cluster = true
+        else:
+            push(positionals, tok)
+        i = i + 1
+
+    // --help / --version bypass required-option validation.
+    var skip_required = false
+    let hi = _find_long(sp, "help")
+    if hi >= 0 and present[hi]:
+        skip_required = true
+    let vi = _find_long(sp, "version")
+    if vi >= 0 and present[vi]:
+        skip_required = true
+    if not skip_required:
+        k = 0
+        while k < len(opts):
+            if opts[k].required and not present[k]:
+                push(errors, "missing required option: --" + opts[k].name)
+            k = k + 1
+
+    return Result(sp, values, present, positionals, errors)
+
+// Parse the real process arguments (built-in args()).
+dfn parse_process(sp: Spec) -> Result:
+    return parse(sp, args())
+
+// ---------------------------------------------------------------------------
+// Result accessors
+// ---------------------------------------------------------------------------
+dfn has(r: Result, name: Str) -> Bool:
+    let idx = _lookup(r.spec, name)
+    if idx < 0:
+        return false
+    return r.present[idx]
+
+dfn is_set(r: Result, name: Str) -> Bool:
+    return has(r, name)
+
+dfn value(r: Result, name: Str) -> Str:
+    let idx = _lookup(r.spec, name)
+    if idx < 0:
+        return ""
+    return r.values[idx]
+
+dfn int_value(r: Result, name: Str) -> Int:
+    let idx = _lookup(r.spec, name)
+    if idx < 0:
+        return 0
+    let v = _strict_int(r.values[idx])
+    if v == INVALID_INT:
+        return 0
+    return v
+
+dfn positional_count(r: Result) -> Int:
+    return len(r.positionals)
+
+dfn positional(r: Result, i: Int) -> Str:
+    if i < 0 or i >= len(r.positionals):
+        return ""
+    return r.positionals[i]
+
+dfn positionals(r: Result) -> [Str]:
+    return r.positionals
+
+// First positional argument (commonly the subcommand), or "".
+dfn command(r: Result) -> Str:
+    if len(r.positionals) == 0:
+        return ""
+    return r.positionals[0]
+
+// Positional arguments after the first one.
+dfn command_args(r: Result) -> [Str]:
+    var out = make_array(0, "")
+    var i = 1
+    while i < len(r.positionals):
+        push(out, r.positionals[i])
+        i = i + 1
+    return out
+
+dfn has_errors(r: Result) -> Bool:
+    return len(r.errors) > 0
+
+dfn error_count(r: Result) -> Int:
+    return len(r.errors)
+
+dfn error(r: Result, i: Int) -> Str:
+    if i < 0 or i >= len(r.errors):
+        return ""
+    return r.errors[i]
+
+dfn errors_text(r: Result) -> Str:
+    var out = ""
+    var i = 0
+    while i < len(r.errors):
+        if i > 0:
+            out = out + "\n"
+        out = out + r.errors[i]
+        i = i + 1
+    return out
+
+dfn help_requested(r: Result) -> Bool:
+    return has(r, "help")
+
+dfn version_requested(r: Result) -> Bool:
+    return has(r, "version")
+
+// ---------------------------------------------------------------------------
+// Usage / help text
+// ---------------------------------------------------------------------------
+dfn version_text(sp: Spec) -> Str:
+    return sp.name + " " + sp.version
+
+dfn usage(sp: Spec) -> Str:
+    return "Usage: " + sp.name + " [options] [args]"
+
+dfn _pad_right(text: Str, width: Int) -> Str:
+    var out = text
+    while len(out) < width:
+        out = out + " "
+    return out
+
+dfn _kind_suffix(kind: Int) -> Str:
+    if kind == KIND_VALUE:
+        return " <STR>"
+    if kind == KIND_INT:
+        return " <INT>"
+    return ""
+
+dfn _option_label(o: Option) -> Str:
+    var label = ""
+    if len(o.short) > 0:
+        label = "-" + o.short + ", "
+    label = label + "--" + o.name + _kind_suffix(o.kind)
+    return label
+
+dfn help_text(sp: Spec) -> Str:
+    var labels = make_array(0, "")
+    var width = 0
+    var i = 0
+    while i < len(sp.options):
+        let lab = _option_label(sp.options[i])
+        push(labels, lab)
+        if len(lab) > width:
+            width = len(lab)
+        i = i + 1
+    var out = version_text(sp)
+    if len(sp.description) > 0:
+        out = out + "\n\n" + sp.description
+    out = out + "\n\n" + usage(sp) + "\n\nOptions:"
+    i = 0
+    while i < len(sp.options):
+        let o = sp.options[i]
+        var desc = o.help
+        if o.kind != KIND_FLAG:
+            if len(o.default_value) > 0:
+                desc = desc + " (default: " + o.default_value + ")"
+            if o.required:
+                desc = desc + " (required)"
+        out = out + "\n  " + _pad_right(labels[i], width + 2) + desc
+        i = i + 1
+    return out
+
+dfn print_help(sp: Spec) -> Unit:
+    println(help_text(sp))
+    return
+
+dfn print_errors(r: Result) -> Unit:
+    var i = 0
+    while i < len(r.errors):
+        println("error: " + r.errors[i])
+        i = i + 1
+    return

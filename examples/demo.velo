@@ -1,0 +1,35 @@
+// demo.velo - demo CLI built with the cli package.
+// Usage: democli <name> [options]
+import "pkg:cli" as cli
+
+let spec = cli.spec("democli", "1.0.0", "Demo CLI built with the cli package")
+
+cli.add(spec, cli.flag("verbose", "v", "Enable verbose output"))
+cli.add(spec, cli.opt_value("output", "o", "out.txt", "Output file"))
+cli.add(spec, cli.opt_int("count", "c", 3, "Number of items"))
+cli.add(spec, cli.opt_required_value("token", "t", "API token"))
+
+let res = cli.parse_process(spec)
+
+if cli.help_requested(res):
+    cli.print_help(spec)
+elif cli.version_requested(res):
+    println(cli.version_text(spec))
+elif cli.has_errors(res):
+    cli.print_errors(res)
+    println(cli.usage(spec))
+else:
+    var who = cli.command(res)
+    if len(who) == 0:
+        who = "world"
+    println("Hello, " + who + "!")
+    if cli.is_set(res, "verbose"):
+        println("verbose=true")
+    println("token=" + cli.value(res, "token"))
+    println("output=" + cli.value(res, "output"))
+    let n = cli.int_value(res, "count")
+    println("count=" + str(n))
+    var i = 0
+    while i < n:
+        println("item " + str(i + 1))
+        i = i + 1
