@@ -4,6 +4,14 @@ Command-line option parser and argv helpers for Velocodex, in pure Velo.
 
 ## Installation
 
+Use the official registry alias:
+
+```powershell
+velocodex add cli
+```
+
+Or declare it manually in your project's `velo.toml`:
+
 ```toml
 # your project's velo.toml
 [dependencies]
